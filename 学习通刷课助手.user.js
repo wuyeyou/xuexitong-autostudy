@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         学习通刷课助手 · W
 // @namespace    github.com/wuyeyou/xuexitong-autostudy
-// @version      1.1.0-beta.3
+// @version      1.1.0-beta.4
 // @description  学习通媒体任务与 AI 练习助手，逐题验证填写状态，自动提交默认关闭
 // @author       cx-auto-study contributors
 // @license      MIT
@@ -1095,6 +1095,19 @@
     }
     return false;
   }
+  function nextChapterButton(doc) {
+    // New layouts retain hidden legacy links, sometimes ahead of the visible control.
+    const shown = el => !el.closest('[hidden],[aria-hidden="true"]') && visible(el) &&
+      (!el.checkVisibility || el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
+    const button = all(doc,'#prevNextFocusNext').find(shown) ||
+      all(doc,'.nextChapter').find(shown) ||
+      all(doc,'button,a,[role="button"],div[tabindex],span[tabindex],div[onclick],span[onclick]').find(el =>
+        normalize(el.textContent) === '下一节' && shown(el));
+    // A visible but disabled control is authoritative. Do not try another one.
+    if (!button || button.closest('[inert],[disabled],[aria-disabled="true"],.disabled') ||
+        button.matches(':disabled') || doc.defaultView.getComputedStyle(button).pointerEvents === 'none') return null;
+    return button;
+  }
   async function chapter(cards,signal) {
     const doc = cards.document, url = doc.URL, topUrl = location.href;
     const active = () => {
@@ -1148,8 +1161,10 @@
       return;
     }
     if (CONFIG.autoJump && complete && !limitReached()) {
-      const next = document.querySelector('.nextChapter') || all(document,'button,a,span,div').find(n => visible(n) && normalize(n.textContent) === '下一节');
-      if (next && !next.disabled) { next.click(); log('已请求切换下一节'); }
+      const next = nextChapterButton(document);
+      if (!next) { log('下一节不可用，保留当前页'); return; }
+      next.click();
+      log('已请求切换下一节');
     }
   }
 
