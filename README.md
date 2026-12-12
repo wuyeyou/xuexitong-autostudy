@@ -1,6 +1,8 @@
 # 学习通刷课助手 · W
 
-单文件用户脚本，基于 [DaRin1403/xuexitong-autostudy v1.0.10](https://github.com/DaRin1403/xuexitong-autostudy/tree/12ae23c5ee07e802fa8cc3365ec3b38870d02be1)。本分支是 **1.1.0-beta.1 预览版**，未发布稳定版本。脚本依赖浏览器、脚本管理器和页面自身提供的控件，无第三方运行时包。
+单文件用户脚本，基于 [DaRin1403/xuexitong-autostudy v1.0.10](https://github.com/DaRin1403/xuexitong-autostudy/tree/12ae23c5ee07e802fa8cc3365ec3b38870d02be1)。本分支是 **1.1.0-beta.2 预览版**，未发布稳定版本。脚本依赖浏览器、脚本管理器和页面自身提供的控件，无第三方运行时包。
+
+本次修复了隐藏上限文案导致的拒播、外层容器重复计题，以及非原生选择控件无法识别的问题。见 [beta.2 验证记录](docs/TEST-REPORT.md)。已经安装 beta.1 的用户也请手动更新并刷新已打开的页面。
 
 ## 安装预览版
 
@@ -22,6 +24,8 @@
 完整克隆仓库后使用 Node.js 24。`node --test` 运行两套测试，第一阶段从 Git 的 `12ae23c` 读取基准，第二阶段直接读取工作文件。仅有源码压缩包时执行 `node --test tests/phase2.test.cjs`。默认零 API 费用。
 
 `node tests/panel.cjs` 启动回环测试页。打开 `http://127.0.0.1:18761/`，待出现 PASS 后可继续体验模拟模型列表。此页禁用外部请求，不要输入真实凭据。Ctrl+C 关闭。
+
+可选的 `node tests/routes.cjs` 需要本机有带 libvpx 的 FFmpeg。浏览器打开终端显示的回环地址，依次运行六个合成页面，检查终端的六条 PASS。视频由 FFmpeg 在内存生成，生产脚本和默认测试不依赖 FFmpeg。
 
 `node tools/check-distribution.cjs` 校验预览渠道。稳定发版前另用 `--stable` 检查正式版本，当前预览应被拒绝。不要把开发分支直接当作稳定安装源。
 

@@ -1,3 +1,14 @@
+# 1.1.0-beta.2 增补 · 2026-12-12
+
+用户实测表明 beta.1 的模拟覆盖不足。以下旧版报告保留为历史记录，其中 W1、W3 和 V1 的测试结论不能推广到此前没有覆盖的页面结构。本轮在同一开发分支修复，安装身份和存储格式不变。参见[新旧版对照](TEST-REPORT.md)。
+
+- 视频原本在整个文档的 textContent 中搜索上限提示，包含脚本字符串和未显示的模板。上游只在无任务图标的分支使用类似检查，beta.1 将它扩大到了有图标的章节。videoLimitShown 现在核对渲染文本与可见片段。保留可见平台上限提示和用户设置的时长上限。
+- 原先同时收集 .TiMu 和 .questionLi 会把外层布局算成一道题。questionRows 过滤纯外层容器，在页面声明题量能核对时排除空的隐藏占位，保留有独立题型的歧义节点。识别数与显示题量不符则停止，避免残缺提交。处理前后都复查。
+- extract 原先强制要求选项与原生 radio 或 checkbox 数量相同。现在也支持 .answerBg 内独立的 .answer_p，并在单次点击后读取 .check_answer、.check_answer_dx 或明确的 ARIA 选中状态。若读不到对应状态，仍按失败处理。结构线索来自[公开的选项选择器示例](https://greasyfork.org/en/scripts/560588/code)和[状态标记示例](https://greasyfork.org/en/scripts/581791/code)，未引入外部脚本。尚未取得用户实际页面的 DOM，不能断定具体嵌套结构。
+- 识别日志增加容器、原生控件和选项卡数量，便于在不披露题干的情况下定位问题。缺项时不再提示直接手动提交。工具改为异步读取管道，处理延迟输入，真实接口测试已通过。
+
+---
+
 # 第二阶段实施报告 · 1.1.0-beta.1
 
 2026-12-12 · [Fork 工作分支](https://github.com/wuyeyou/xuexitong-autostudy/tree/implementation/phase-2) · [生产代码与测试提交 3eea315](https://github.com/wuyeyou/xuexitong-autostudy/commit/3eea3157b6d776dae7fcefc2c776ccc58c87dbef) · [测试报告](TEST-REPORT.md)

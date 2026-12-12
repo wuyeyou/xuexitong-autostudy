@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         学习通刷课助手 · W
 // @namespace    github.com/wuyeyou/xuexitong-autostudy
-// @version      1.1.0-beta.1
+// @version      1.1.0-beta.2
 // @description  学习通媒体任务与 AI 练习助手，逐题验证填写状态，自动提交默认关闭
 // @author       cx-auto-study contributors
 // @license      MIT
@@ -599,13 +599,36 @@
 
   /* 题目与控件保持一一对应，绝不跨题寻找编辑器。 */
   const questionSelector = '.TiMu, .questionLi';
+  function questionRows(scope) {
+    // A layout container can match .TiMu while wrapping an entire set of .questionLi.
+    // Keep ambiguous parents with their own type field so they block submission.
+    const rows = all(scope, questionSelector).filter(el => {
+      if (el.querySelector(questionSelector)) {
+        return all(el,'input[name^=answertype]').some(n => n.closest(questionSelector) === el);
+      }
+      return true;
+    });
+    // Do not discard unseen questions on paginated forms. Only drop empty placeholders
+    // when the page's own count agrees with the remaining question nodes.
+    const total = declaredTotal(scope);
+    if (total && rows.length > total) {
+      const actual = rows.filter(el => visible(el) || el.querySelector('input[name^=answertype],.answerBg,.answer_p,textarea,.mark_name,.Zy_TItle'));
+      if (actual.length === total) return actual;
+    }
+    return rows;
+  }
+  function declaredTotal(scope) {
+    if (scope.nodeType !== 9) return null;
+    const match = scope.body?.innerText.match(/题量\s*[:：]\s*(\d+)\b/);
+    return match ? Number(match[1]) : null;
+  }
   const popupSelector = '.ans-videoquiz, .ans-topic, .topic-item, .el-dialog, .popContent, .maskDiv';
   const types = { 0:'single', 1:'multi', 2:'blank', 3:'judge', 4:'text', 5:'text', 6:'text', 7:'text', 9:'text' };
   const normalize = value => String(value || '').replace(/\s+/g,' ').trim();
   function readText(node) {
     requireOK(node && !node.querySelector('img,svg,canvas,math,video,audio,.font-cxsecret'), '题面含图片或未确认文字');
     const copy = node.cloneNode(true);
-    all(copy,'script,style,input,button,select,textarea,.num_option').forEach(n => n.remove());
+    all(copy,'script,style,input,button,select,textarea,.num_option,.num_option_dx').forEach(n => n.remove());
     all(copy,'br').forEach(n => n.replaceWith(' '));
     all(copy,'sub,sup').forEach(n => n.replaceWith((n.tagName === 'SUP' ? '^' : '_') + '(' + n.textContent + ')'));
     return normalize(copy.textContent);
@@ -635,7 +658,8 @@
   }
   function extract(el, popup = false) {
     requireOK(el.isConnected && !el.closest('.font-cxsecret') && !el.querySelector('.font-cxsecret'), '题面未就绪或文字不可信');
-    const titleNode = el.querySelector('.clearfix .fontLabel, .Zy_TItle, .mark_name, .question-title, .topic-title, legend');
+    const titleNode = el.querySelector('.clearfix .fontLabel, .Zy_TItle, .mark_name, .question-title, .topic-title, legend') ||
+      (el.matches('.questionLi') ? el.querySelector('h3') : null);
     let title;
     if (!titleNode && popup) {
       const copy = el.cloneNode(true);
@@ -650,7 +674,10 @@
     const code = typeFields[0]?.value;
     let type = Object.hasOwn(types, code) ? types[code] : null;
     const inputs = all(el,'input[type=radio],input[type=checkbox]');
-    let rows = all(el,'li').filter(li => !li.querySelector('li'));
+    const cards = all(el,'.answerBg').filter(n => !n.querySelector('.answerBg'));
+    const custom = !inputs.length && cards.length > 0;
+    let rows = custom || (cards.length && cards.every(c => c.querySelector('input[type=radio],input[type=checkbox]'))) ?
+      cards : all(el,'li').filter(li => !li.querySelector('li'));
     if (!rows.length) rows = all(el,'.answer_p, .answerBg, label').filter(row => !row.querySelector('.answer_p, .answerBg, label'));
     const options = rows.map(row => readText(row.querySelector('.after, .answer_p') || row).replace(/^[A-H][、.．:)]\s*/i,''));
     const truth = options.map(s => /^(正确|对|true|√)$/i.test(s) ? '正确' : /^(错误|错|false|×)$/i.test(s) ? '错误' : '');
@@ -666,8 +693,24 @@
       return { title, code, type, count:targets.length, targets };
     }
     requireOK(options.length >= 2 && options.length <= 8 && options.every(s => s && !/[\uE000-\uF8FF\uFFFD]/.test(s)) &&
-      new Set(options).size === options.length && options.length === inputs.length, '选项或控件不完整');
+      new Set(options).size === options.length && (custom || options.length === inputs.length),
+      '选项或控件不完整（选项 ' + options.length + '，原生 ' + inputs.length + '，选项卡 ' + cards.length + '）');
+    if (custom) {
+      requireOK(all(el,'.answer_p').length === rows.length, '选项正文与选项卡数量不一致');
+    }
     const targets = rows.map((row,i) => {
+      if (custom) {
+        const letter = String.fromCharCode(65+i);
+        const marker = row.querySelector('.num_option,.num_option_dx');
+        const label = normalize(marker?.textContent).replace(/[、.．:)]$/,'');
+        requireOK(row.querySelectorAll('.answer_p').length === 1 && visible(row) &&
+          !row.closest('[inert],[aria-disabled=true],.disabled,[disabled]'), '选项卡不可用');
+        if (type !== 'judge' && label) requireOK(label === letter, '选项标号与顺序不一致');
+        const selected = '.check_answer,.check_answer_dx,[aria-checked=true],[aria-selected=true]';
+        return { node:row, value:type === 'judge' ? truth[i] : letter,
+          read:() => row.matches(selected) || !!row.querySelector(selected),
+          write:() => row.click() };
+      }
       const n = inputs[i];
       requireOK(!n.disabled && (row.contains(n) || row.parentElement.contains(n) &&
         row.parentElement.querySelectorAll('input[type=radio],input[type=checkbox]').length === 1), '选项归属不明确');
@@ -734,7 +777,7 @@
   const canSubmit = (enabled, total, verified, blocked) => enabled === true && total > 0 && verified === total && !blocked;
   async function answerGroup(scope, signal, popup = false) {
     const find = () => {
-      const rows = all(scope, questionSelector);
+      const rows = questionRows(scope);
       return rows.length || !popup ? rows : [scope];
     };
     const els = find(), verified = [];
@@ -751,6 +794,14 @@
         (!popup || visible(scope)), '页面已变化');
     };
     if (!els.length || !CONFIG.autoWork) return false;
+    const total = popup ? null : declaredTotal(scope);
+    if (!popup) log('识别题目 ' + els.length + (total == null ? '' : ' · 页面题量 ' + total) +
+      ' · 原生选项 ' + all(scope,'input[type=radio],input[type=checkbox]').length +
+      ' · 选项卡 ' + all(scope,'.answerBg').length);
+    if (total !== null && total !== els.length) {
+      log('页面题量 ' + total + '，识别到 ' + els.length + '，请等待加载后暂停再恢复，未请求答案或提交','warn');
+      return false;
+    }
     for (const [index, el] of els.entries()) {
       guard();
       try {
@@ -772,14 +823,15 @@
     }
     guard();
     const now = find();
-    const changed = now.length !== els.length || now.some((el,i) => el !== els[i]);
+    const changed = now.length !== els.length || now.some((el,i) => el !== els[i]) ||
+      (!popup && declaredTotal(scope) !== total);
     const count = verified.filter(({q,el,answer}) => {
       try { return sameQuestion(q,extract(el,popup)) && matches(q,answer); }
       catch { return false; }
     }).length;
     log('填写回读一致 ' + count + '/' + els.length + (changed ? ' · 页面已变化' : ''));
     if (!canSubmit(CONFIG.autoSubmit, els.length, count, changed)) {
-      log(CONFIG.autoSubmit ? '结果不完整，已阻止提交' : '自动提交关闭，请手动提交', 'warn');
+      log(changed || count !== els.length ? '结果不完整，未提交，请检查上方原因' : '自动提交关闭，请手动提交', 'warn');
       return false;
     }
     guard();
@@ -931,6 +983,24 @@
   function readyToLeave(doc) {
     return !doc.querySelector(questionSelector) || !!doc.querySelector('.submit-success,.work-finished');
   }
+  function videoLimitShown(doc) {
+    // textContent also includes script literals and hidden dialog templates.
+    const body = doc?.body;
+    const phrase = '今日视频任务点完成数已达上限';
+    if (!body || !visible(body) || !body.innerText.replace(/\s+/g,'').includes(phrase)) return false;
+    // innerText alone includes transparent overlays. Confirm the rendered text fragments.
+    const walker = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    let tail = '';
+    while (walker.nextNode()) {
+      const { parentElement:el, data } = walker.currentNode;
+      if (!data.trim() || !el || el.matches('script,style,noscript,template')) continue;
+      if (el.checkVisibility ? !el.checkVisibility({ checkOpacity:true, checkVisibilityCSS:true }) : !visible(el)) continue;
+      tail += data.replace(/\s+/g,'');
+      if (tail.includes(phrase)) return true;
+      tail = tail.slice(1-phrase.length);
+    }
+    return false;
+  }
   async function chapter(cards,signal) {
     const doc = cards.document, url = doc.URL, topUrl = location.href;
     const active = () => {
@@ -962,7 +1032,7 @@
       const kind = /\/ananas\/modules\/([^/]+)\//.exec(frame.src)?.[1];
       if (kind === 'video' || kind === 'audio') {
         if (!(kind === 'video' ? CONFIG.autoVideo : CONFIG.autoAudio)) { complete = false; continue; }
-        if (kind === 'video' && [document,doc].some(d => d.body.textContent.includes('今日视频任务点完成数已达上限'))) {
+        if (kind === 'video' && [document,doc,frame.contentDocument].some(videoLimitShown)) {
           log('平台已提示今日视频上限','warn'); complete = false; continue;
         }
         await mediaTask(frame,signal,kind === 'audio');

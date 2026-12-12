@@ -21,6 +21,7 @@ function setup(extra = {}) {
     Object.assign(globalThis, { defaults, providers, migrate, loadConfig, validate, identity, secret,
       storeChecked, reportData, record, modelList, latest, payload, response, parseAnswer, request, getAnswers,
       canSubmit, hasInput, fill, matches, watch, monitor, today, limitReached, endpoint,
+      videoLimitShown, questionRows, declaredTotal,
       setConfig: c=>{CONFIG=c;cooldown=0;}, setCooldown:t=>cooldown=t
     });
   })();`, ctx);
@@ -303,4 +304,51 @@ test('A1 被截断时不因开启题库改成成功',async()=>{
   reply(calls[0],chat('A','length'));
   await assert.rejects(task,/截断/);
   assert.equal(calls.length,1);
+});
+
+test('上限须可见，脚本文本、透明提示均不能单独阻断视频',()=>{
+  const {ctx}=setup({NodeFilter:{SHOW_TEXT:4}});
+  const text='今日视频任务点完成数已达上限';
+  const body={textContent:text,innerText:'', getClientRects:()=>[{}],
+    ownerDocument:{defaultView:{getComputedStyle:()=>({visibility:'visible'})}}};
+  let shown=false;
+  const doc={body,createTreeWalker() {
+    const nodes=['今日视频任务点','完成数已达上限'].map(data=>({
+      parentElement:{matches:()=>false,checkVisibility:()=>shown},data
+    }));
+    return {nextNode(){return this.currentNode=nodes.shift();}};
+  }};
+  assert.equal(ctx.videoLimitShown(doc),false);
+  body.innerText=text;
+  assert.equal(ctx.videoLimitShown(doc),false);
+  shown=true;
+  assert.equal(ctx.videoLimitShown(doc),true);
+});
+
+test('题量独立于容器数，保留带独立题型的歧义父节点',()=>{
+  const {ctx}=setup();
+  const leaves=Array.from({length:10},()=>({querySelector:()=>null,getClientRects:()=>[]}));
+  let hasType=false;
+  const parent={querySelector:()=>leaves[0],querySelectorAll:()=>[{closest:()=>hasType?parent:leaves[0]}],
+    getClientRects:()=>[]};
+  const doc={nodeType:9,body:{innerText:'题量： 10  满分 100'},querySelectorAll:()=>[parent,...leaves]};
+  assert.equal(ctx.declaredTotal(doc),10);
+  assert.deepEqual([...ctx.questionRows(doc)],leaves);
+  hasType=true;
+  assert.equal(ctx.questionRows(doc).length,11);
+  doc.body.innerText='满分 100';
+  assert.equal(ctx.declaredTotal(doc),null);
+});
+
+test('冒烟工具等待延迟输入，空白输入不联网',async()=>{
+  const {spawn}=require('node:child_process');
+  const {once}=require('node:events');
+  const proc=spawn(process.execPath,[join(__dirname,'..','tools','smoke-deepseek.cjs')]);
+  const closed=once(proc,'close');
+  let output='';
+  proc.stdout.on('data',b=>{output+=b;});
+  await new Promise(resolve=>setTimeout(resolve,120));
+  proc.stdin.end('\n');
+  assert.equal((await closed)[0],0);
+  assert.equal(output.trim(),'No input');
 });
