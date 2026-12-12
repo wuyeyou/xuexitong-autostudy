@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         学习通刷课助手 · W
 // @namespace    github.com/wuyeyou/xuexitong-autostudy
-// @version      1.1.0-beta.2
+// @version      1.1.0-beta.3
 // @description  学习通媒体任务与 AI 练习助手，逐题验证填写状态，自动提交默认关闭
 // @author       cx-auto-study contributors
 // @license      MIT
@@ -126,18 +126,30 @@
     requireOK(typeof value === 'string' && /^[!-~]+$/.test(value), '请先为当前地址设置密钥');
     return value;
   }
-  let CONFIG, readOnly = false, notice = '';
+  let CONFIG, readOnly = false, notice = '', configOrigin = '';
+  const sourceSummary = c => [c.aiEnabled ? providers[c.aiProvider].name + ' 已启用' : 'AI 已关闭',
+    c.useTiku ? '题库已启用' : '题库已关闭', c.autoSubmit ? '自动提交已开' : '手动提交'].join(' · ');
   function loadConfig() {
+    readOnly = false;
+    notice = '';
+    configOrigin = '默认设置';
     try {
-      const saved = GM_getValue('cxConfigV2', null);
+      const raw = GM_getValue('cxConfigV2', null);
+      const saved = typeof raw === 'string' ? JSON.parse(raw) : raw;
       if (saved != null) {
         if (saved.schema !== 2) { readOnly = true; throw new Fault('未知配置版本，只读'); }
-        return migrate(saved);
+        const parsed = migrate(saved);
+        configOrigin = '已读取保存设置';
+        return parsed;
       }
       const old = GM_getValue('cxConfig', null);
-      if (old) notice = '已读取旧偏好，请核对模型、重新设置密钥并保存';
+      if (old) {
+        configOrigin = '迁移旧设置';
+        notice = '已读取旧偏好，请核对模型、重新设置密钥并保存';
+      }
       return migrate(old || {});
     } catch (e) {
+      configOrigin = '设置读取失败';
       notice = reason(e) + '，请检查设置';
       return { ...defaults, autoJump: false };
     }
@@ -440,8 +452,11 @@
     requireOK(!value || /^[!-~]+$/.test(value), '密钥含空格或无效字符');
     storeChecked(name, value);
     cooldown = 0;
-    scheduler?.reset();
+    // The credential is saved separately. Never restart with the unsaved form's old settings.
+    if (!closeSettings) scheduler?.reset();
+    else if (CONFIG.aiEnabled && CONFIG.aiUrl === c.aiUrl && CONFIG.aiProvider === c.aiProvider) scheduler?.cancelCurrent?.();
     log(value ? '当前地址密钥已更新' : '当前地址密钥已清除');
+    return value ? '密钥已保存，启用 AI 后请点「保存并应用」' : '密钥已清除，开启 AI 前需重新设置';
   }
   function showConfigUI() {
     if (closeSettings) return closeSettings();
@@ -450,10 +465,12 @@
     panel.innerHTML = `
       <div class="field"><label>🎬 视频倍速<input id="cfgSpeed" type="number" min="1" max="2" step=".25"></label></div>
       <div class="field"><label><input type="checkbox" id="cfgAI"> 启用 AI 答题</label>
-        <div class="hint">题干和选项将发送至所选接口。切换地址后需单独管理密钥。</div></div>
+        <div class="hint">题干和选项将发送至所选接口。密钥独立保存，开关需保存并应用。</div>
+        <div class="hint" id="activeConfig" role="status"></div></div>
       <div class="field"><label>🏢 AI 平台<select id="cfgProvider"></select></label>
         <label>接口地址<input id="cfgAIUrl" type="url"></label>
         <button type="button" id="manage">管理密钥</button> <button type="button" id="cfgFetchModels">获取模型列表</button>
+        <div class="hint" id="keyState" role="status"></div>
         <div class="hint" id="listState" role="status"></div>
         <label>可选模型<select id="models"></select></label>
         <label>🧠 模型名称（可手填）<input id="cfgAIModel" autocomplete="off"></label>
@@ -475,8 +492,9 @@
         <label>本机状态上报（留空关闭）<input id="cfgReport" placeholder="http://127.0.0.1:8790/report"></label>
       </details>
       <div id="feedback" role="alert" style="color:#9b2050"></div>
-      <div class="btns"><button id="cfgClose">关闭</button><button id="cfgSave">保存</button></div>`;
+      <div class="btns" style="position:sticky;bottom:0;background:#fff1f7"><button id="cfgClose">取消修改</button><button id="cfgSave">保存并应用</button></div>`;
     root.append(panel);
+    byId('activeConfig').textContent = '当前生效 · ' + sourceSummary(CONFIG);
     const fields = { cfgSpeed:'speed', cfgDaily:'dailyLimitMinutes', cfgAI:'aiEnabled', cfgProvider:'aiProvider',
       cfgAIUrl:'aiUrl', cfgAIModel:'aiModel', mode:'mode', cfgSubmit:'autoSubmit', cfgJump:'autoJump',
       budget:'budget', timeout:'timeout', cfgReport:'reportUrl', collect:'collect', tiku:'useTiku' };
@@ -512,6 +530,8 @@
       list.cancel();
       const p = providers[provider.value];
       url.readOnly = provider.value !== 'custom';
+      try { secret(read()); byId('keyState').textContent = '当前地址已配置密钥'; }
+      catch (err) { byId('keyState').textContent = reason(err); }
       reset(p.list ? '可手填或拉取，列表不保证所有模型均支持对话' : '该接口的列表能力未确认，请手填模型');
       updateMode();
     }
@@ -529,8 +549,11 @@
     select.onchange = () => { if (select.value) model.value = select.value; updateMode(); };
     byId('manage').onclick = e => {
       if (!e.isTrusted) return;
-      try { refresh(); editSecret(read()); feedback.textContent = ''; }
-      catch (err) { feedback.textContent = reason(err); }
+      try {
+        refresh();
+        const result = editSecret(read());
+        if (result) byId('keyState').textContent = result;
+      } catch (err) { byId('keyState').textContent = reason(err); }
     };
     fetchBtn.onclick = () => {
       const c = read();
@@ -544,8 +567,13 @@
         ids => reset(ids.length ? '已获取 ' + ids.length + ' 个模型' : '列表为空，请手填', ids),
         err => reset(err + '，可手填模型'));
     };
-    closeSettings = () => { list.cancel(); panel.remove(); closeSettings = null; };
-    byId('cfgClose').onclick = closeSettings;
+    closeSettings = (saved = false) => {
+      if (!saved && byId('cfgAI').checked !== CONFIG.aiEnabled) log('AI 开关修改未保存 · ' + sourceSummary(CONFIG),'warn');
+      list.cancel();
+      panel.remove();
+      closeSettings = null;
+    };
+    byId('cfgClose').onclick = () => closeSettings();
     byId('export').onclick = e => {
       if (!e.isTrusted) return;
       try {
@@ -561,12 +589,14 @@
         const c = validate(read());
         if (c.aiEnabled) secret(c);
         storeChecked('cxConfigV2', c);
-        CONFIG = c;
+        const applied = loadConfig();
+        requireOK(!notice && JSON.stringify(applied) === JSON.stringify(c), '设置未按预期恢复，请重新检查');
+        CONFIG = applied;
         cooldown = 0;
-        closeSettings();
+        closeSettings(true);
         scheduler?.reset();
-        log('配置已保存 · ' + providers[c.aiProvider].name + (c.autoSubmit ? ' · 自动提交已开' : ' · 手动提交'), 'ok');
-      } catch (e) { feedback.textContent = reason(e); }
+        log('已保存并回读 · ' + sourceSummary(CONFIG) + (scheduler?.paused ? ' · 请点开始' : ''), 'ok');
+      } catch (e) { feedback.textContent = reason(e); feedback.scrollIntoView({block:'center'}); }
     };
   }
 
@@ -802,6 +832,14 @@
       log('页面题量 ' + total + '，识别到 ' + els.length + '，请等待加载后暂停再恢复，未请求答案或提交','warn');
       return false;
     }
+    if (!CONFIG.aiEnabled && !CONFIG.useTiku) {
+      const available = els.filter(el => {
+        try { return !hasInput(extract(el,popup)); } catch { return false; }
+      }).length;
+      log('只读检查 · 可解析且未填写 ' + available + '/' + els.length);
+      log('未发起请求 · AI 和题库均关闭。请点 ⚙ 勾选「启用 AI 答题」并点「保存并应用」','warn');
+      return false;
+    }
     for (const [index, el] of els.entries()) {
       guard();
       try {
@@ -867,7 +905,52 @@
   function limitReached() {
     return CONFIG.dailyLimitMinutes > 0 && today().minutes >= CONFIG.dailyLimitMinutes;
   }
-  async function monitor(player, signal, { valid, confirmed, popup, onProgress, audio = false, interval = 2000 }) {
+  const speedHandled = new WeakMap();
+  // Apply at playback start, after the site has initialized its rate control.
+  // Only retry once at the first progress sample. Never fight later manual changes.
+  function playbackSpeed(el, player, desired) {
+    let attempts = 0, reported;
+    const read = () => Number(el.playbackRate);
+    function apply() {
+      if (attempts >= 2 || read() === desired || el.ended) return;
+      attempts++;
+      try {
+        const menu = el.closest('.video-js')?.querySelector('.vjs-playback-rate.vjs-control');
+        const items = menu ? all(menu, 'li.vjs-menu-item') : [];
+        if (items.length) {
+          const item = items.find(n => parseFloat(n.textContent) === desired);
+          if (!item || menu.hidden || menu.classList.contains('vjs-hidden') || !visible(menu) ||
+              menu.getAttribute('aria-disabled') === 'true' || item.getAttribute('aria-disabled') === 'true') return;
+          item.click();
+        } else if (typeof player.playbackRate === 'function') player.playbackRate(desired);
+        else el.playbackRate = desired;
+      } catch { log('播放器未接受倍速设置，请检查播放菜单','warn'); }
+    }
+    function sample() {
+      speedHandled.set(el,desired);
+      if (reported === undefined) apply();
+      const actual = read();
+      if (actual !== reported) {
+        const ok = actual === desired;
+        log('视频播放中 · 实际 ' + (actual > 0 ? actual + 'x' : '未知') +
+          (ok ? '' : ' · 设定 ' + desired + 'x，请检查播放菜单'), ok ? 'ok' : 'warn');
+        reported = actual;
+      }
+      return actual > 0 ? actual : 1;
+    }
+    return { apply, sample };
+  }
+  // A finished card may still be replayed manually. Observe it through the existing
+  // page tick, without starting playback or recording minutes for that card.
+  function replaySpeed(doc) {
+    if (!CONFIG.autoVideo) return;
+    for (const frame of all(doc,'.ans-job-finished iframe')) {
+      const el = frame.contentDocument?.getElementById('video_html5_api');
+      if (!el || el.paused || el.ended || speedHandled.get(el) === CONFIG.speed) continue;
+      playbackSpeed(el,el,CONFIG.speed).sample();
+    }
+  }
+  async function monitor(player, signal, { valid, confirmed, popup, onProgress, audio = false, interval = 2000, speed }) {
     const life = new AbortController(), token = life.signal;
     let ended = false, failed = false, failures = 0, last = 0, started = false;
     let progress = Date.now(), endedAt = 0, pending = false, currentPopup, attempts = 0;
@@ -876,6 +959,10 @@
     function end() { ended = true; endedAt ||= Date.now(); currentPopup?.abort(); }
     function error() { failed = true; stop(); }
     const events = { ended:end, error };
+    if (speed) events.playing = () => {
+      if (!started && !token.aborted && !signal.aborted && valid()) speed.apply();
+    };
+    const native = audio || typeof player.on !== 'function';
     const read = name => typeof player[name] === 'function' ? player[name]() : player[name];
     function play() {
       if (pending || ended || token.aborted) return;
@@ -889,7 +976,7 @@
     signal.addEventListener('abort',stop,{once:true});
     try {
       for (const [name,fn] of Object.entries(events)) {
-        if (audio) player.addEventListener(name,fn); else player.on(name,fn);
+        if (native) player.addEventListener(name,fn); else player.on(name,fn);
       }
       requireOK(valid(), '播放页面已失效');
       if (confirmed()) { completed = true; return true; }
@@ -899,7 +986,7 @@
       while (true) {
         check(signal);
         requireOK(!failed && valid(), '播放错误或页面失效');
-        if (confirmed()) { completed = true; return true; }
+        if (confirmed() && (audio || ended || read('ended') || read('paused'))) { completed = true; return true; }
         if (ended || read('ended')) {
           end();
           if (audio) { completed = true; return true; }
@@ -907,12 +994,14 @@
         } else {
           const now = Number(read('currentTime'));
           if (now > last) {
-            onProgress?.(Math.min((Date.now()-progress)/1000, (now-last)/CONFIG.speed, interval/500));
+            const rate = speed?.sample() || 1;
+            onProgress?.(Math.min((Date.now()-progress)/1000, (now-last)/rate, interval/500));
             progress = Date.now();
             last = now;
             failures = 0;
             attempts = 0;
-            if (!started) { log(audio ? '音频播放中' : '视频播放中 · ' + CONFIG.speed + 'x', 'ok'); started = true; }
+            if (!started && audio) log('音频播放中','ok');
+            started = true;
           }
           if (read('paused') && !pending) {
             const box = popup?.();
@@ -940,7 +1029,7 @@
       stop();
       signal.removeEventListener('abort',stop);
       for (const [name,fn] of Object.entries(events)) {
-        try { if (audio) player.removeEventListener(name,fn); else player.off(name,fn); }
+        try { if (native) player.removeEventListener(name,fn); else player.off(name,fn); }
         catch { log('播放器监听清理失败','warn'); }
       }
       if (!completed) {
@@ -953,13 +1042,18 @@
     const win = await framesReady(frame, signal), doc = win.document;
     const id = audio ? 'audio_html5_api' : 'video_html5_api';
     const el = await waitFor(() => doc.getElementById(id), signal, 90000);
-    const player = audio ? el : win.videojs?.(id);
-    requireOK(player, '播放器不可用');
-    if (audio) { player.muted = true; player.volume = 0; }
-    else { player.muted(true); player.playbackRate(CONFIG.speed); }
+    let player = el;
+    if (!audio && typeof win.videojs === 'function') {
+      try { player = win.videojs(id) || el; }
+      catch { log('Video.js 不可用，使用当前媒体控件','warn'); }
+    }
+    requireOK(typeof player.play === 'function', '播放器不可用');
+    if (player === el) { el.muted = true; if (audio) el.volume = 0; }
+    else player.muted(true);
     const confirmed = () => frame.closest('.ans-job-finished') != null ||
       typeof win.isUnFinishJob === 'function' && win.isUnFinishJob() === false;
     await monitor(player, signal, {
+      speed: audio ? null : playbackSpeed(el,player,CONFIG.speed),
       audio, confirmed, valid:() => frame.isConnected && frame.contentDocument === doc && el.isConnected,
       onProgress: audio ? null : seconds => {
         const stats = today();
@@ -1046,6 +1140,13 @@
     }
     active();
     if (icons.some(i => !i.parentElement?.classList.contains('ans-job-finished'))) complete = false;
+    if (!frames.length && icons.length && (!CONFIG.autoJump || icons.some(icon => {
+      const el = icon.parentElement?.querySelector('iframe')?.contentDocument?.getElementById('video_html5_api');
+      return el && !el.paused && !el.ended;
+    }))) {
+      log('页面已标记完成，手动回看时仍会应用倍速');
+      return;
+    }
     if (CONFIG.autoJump && complete && !limitReached()) {
       const next = document.querySelector('.nextChapter') || all(document,'button,a,span,div').find(n => visible(n) && normalize(n.textContent) === '下一节');
       if (next && !next.disabled) { next.click(); log('已请求切换下一节'); }
@@ -1081,7 +1182,7 @@
     }
     const timer = setInterval(tick,interval);
     return {
-      tick, reset, get paused() { return paused; },
+      tick, reset, cancelCurrent() { active?.abort(); }, get paused() { return paused; },
       toggle() {
         paused = !paused;
         reset();
@@ -1100,9 +1201,11 @@
     if (!homework && !/\/mycourse\/studentstudy$/.test(location.pathname)) return;
     CONFIG = loadConfig();
     if (!root) initPanel();
+    log(configOrigin + ' · ' + sourceSummary(CONFIG));
     scheduler = watch(() => {
       const doc = homework ? document : document.querySelector('#iframe')?.contentDocument;
       if (!doc || doc.readyState !== 'complete' || doc.URL === 'about:blank') return null;
+      if (!homework) replaySpeed(doc);
       return { doc, url:location.href + '\n' + doc.URL };
     }, async ({doc},signal) => {
       if (!homework) return chapter(doc.defaultView,signal);

@@ -21,7 +21,7 @@ function setup(extra = {}) {
     Object.assign(globalThis, { defaults, providers, migrate, loadConfig, validate, identity, secret,
       storeChecked, reportData, record, modelList, latest, payload, response, parseAnswer, request, getAnswers,
       canSubmit, hasInput, fill, matches, watch, monitor, today, limitReached, endpoint,
-      videoLimitShown, questionRows, declaredTotal,
+      videoLimitShown, questionRows, declaredTotal, playbackSpeed, replaySpeed, sourceSummary,
       setConfig: c=>{CONFIG=c;cooldown=0;}, setCooldown:t=>cooldown=t
     });
   })();`, ctx);
@@ -351,4 +351,58 @@ test('冒烟工具等待延迟输入，空白输入不联网',async()=>{
   proc.stdin.end('\n');
   assert.equal((await closed)[0],0);
   assert.equal(output.trim(),'No input');
+});
+
+test('已配置密钥不等同于开启 AI。读取明确保存的设置后才启用',()=>{
+  const {ctx,saved}=setup();
+  saved.set(ctx.identity(ctx.defaults),String(true));
+  assert.match(ctx.sourceSummary(ctx.loadConfig()), /AI 已关闭/);
+  const enabled={...ctx.defaults,aiEnabled:true};
+  for (const value of [enabled, JSON.stringify(enabled)]) {
+    saved.set('cxConfigV2',value);
+    const next=ctx.loadConfig();
+    assert.ok(next.aiEnabled && !next.autoSubmit && !next.useTiku);
+    assert.match(ctx.sourceSummary(next),/DeepSeek 已启用/);
+  }
+});
+test('启动重置后按实际倍速核对，不持续改写手动选择',()=>{
+  const {ctx}=setup();
+  const el={playbackRate:1,closest:()=>null};
+  let count=0;
+  const p={playbackRate:r=>{el.playbackRate=r; count++;}};
+  const speed=ctx.playbackSpeed(el,p,2);
+  speed.apply();
+  el.playbackRate=1;
+  assert.equal(speed.sample(),2);
+  el.playbackRate=1.25;
+  assert.equal(speed.sample(),1.25);
+  assert.equal(count,2);
+  const fixed=ctx.playbackSpeed(el,{playbackRate(){count++;}},2);
+  fixed.apply();
+  for(let n=0;n<10;n++) assert.equal(fixed.sample(),1.25);
+  assert.equal(count,4);
+});
+test('已完成卡片回看只在用户开始播放后调速，手调后保持',()=>{
+  const {ctx}=setup(), el={playbackRate:1,paused:true,closest:()=>null};
+  const doc={querySelectorAll:()=>[{contentDocument:{getElementById:()=>el}}]};
+  ctx.replaySpeed(doc);
+  assert.equal(el.playbackRate,1);
+  el.paused=false;
+  ctx.replaySpeed(doc);
+  assert.equal(el.playbackRate,2);
+  el.playbackRate=1.5;
+  ctx.replaySpeed(doc);
+  assert.equal(el.playbackRate,1.5);
+});
+test('播放过程中完成标志提前出现时，不能立刻切走',async()=>{
+  const {ctx}=setup(), events=new Map();
+  let flagged=false, done=false;
+  const p={ on:(k,f)=>events.set(k,f), off:k=>events.delete(k), paused:()=>false,
+    play(){flagged=true;},currentTime:()=>1,pause(){} };
+  const run=ctx.monitor(p,signal(),{valid:()=>true,confirmed:()=>flagged,interval:2}).then(()=>{done=true;});
+  await flush();
+  assert.equal(done,false);
+  events.get('ended')();
+  await run;
+  assert.equal(events.size,0);
 });
