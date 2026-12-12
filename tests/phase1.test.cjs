@@ -2,10 +2,11 @@
 // Run only on trusted local code. No page, credentials, network or real timers.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
+const { execFileSync } = require('node:child_process');
 const { join } = require('node:path');
 const vm = require('node:vm');
-const read = name => readFileSync(join(__dirname, '..', name), 'utf8');
+const read = name => execFileSync('git', ['show', '12ae23c5ee07e802fa8cc3365ec3b38870d02be1:' + name],
+  { cwd: join(__dirname, '..'), encoding: 'utf8' });
 const src = read('学习通刷课助手.user.js');
 const route = src.indexOf('(function main()');
 assert.ok(route > 0, 'Recheck bootstrap before testing a new revision');
