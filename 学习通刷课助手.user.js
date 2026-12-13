@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         学习通刷课助手 · W
 // @namespace    github.com/wuyeyou/xuexitong-autostudy
-// @version      1.1.0-beta.5
+// @version      1.1.0-beta.6
 // @description  学习通媒体任务与 AI 练习助手，逐题验证填写状态，自动提交默认关闭
 // @author       cx-auto-study contributors
 // @license      MIT
@@ -815,7 +815,7 @@
       const rows = questionRows(scope);
       return rows.length || !popup ? rows : [scope];
     };
-    const els = find(), verified = [];
+    const els = find(), verified = [], truncated = [];
     const doc = els[0]?.ownerDocument, win = doc?.defaultView;
     const href = win?.location.href, topHref = window.location.href;
     const pageChain = [];
@@ -863,6 +863,7 @@
         record(q, answer);
       } catch (e) {
         check(signal);
+        if (reason(e) === '响应截断') truncated.push(index+1);
         log('第 ' + (index+1) + ' 题 · ' + reason(e), 'warn');
       }
     }
@@ -878,6 +879,9 @@
     log((changed ? '页面已变化' : '当前有填写 ' + filled + '/' + els.length) +
       ' · 本轮填写回读一致 ' + count + '/' + els.length);
     if (!canSubmit(CONFIG.autoSubmit, els.length, count, changed)) {
+      if (!changed && truncated.length) {
+        log('第 ' + truncated.join('、') + ' 题响应截断。可调整生成上限后重新检查，已有填写会保留，重试可能计费。','warn');
+      }
       log(changed || filled !== els.length ? '结果不完整或页面已变化，未提交，请检查上方原因' :
         count !== els.length ? '含本轮未核验的填写，未提交，请人工核对' : '自动提交关闭，请手动提交', 'warn');
       return false;
@@ -1154,8 +1158,11 @@
         await waitFor(() => doc.querySelector('iframe[src*="/ananas/modules/"]') || document.querySelector(questionSelector),signal,20000);
       } catch (err) {
         active();
-        if (reason(err) !== '等待页面超时' || !doc.querySelector('#cardFocus[aria-label="正文"] p') ||
-            doc.querySelector('iframe,.ans-job-icon')) throw err;
+        // 新版正文焦点是空的定位节点，正文段落位于相邻的 .wrap 内。
+        const marker = doc.querySelector('#cardFocus[aria-label="正文"]');
+        const paragraphs = doc.querySelectorAll('#cardFocus p, .wrap #pageDiv.ans-cc p');
+        if (reason(err) !== '等待页面超时' || !marker || doc.querySelector('iframe,.ans-job-icon,.TiMu,.questionLi') ||
+            ![...paragraphs].some(p => visible(p) && normalize(p.textContent))) throw err;
         log('图文正文未发现可处理任务，请手动阅读，未切章');
         return;
       }

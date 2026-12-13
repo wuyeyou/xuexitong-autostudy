@@ -11,7 +11,7 @@ const routes = ['/mycourse/studentstudy','/mycourse/studentstudy?banner','/mooc2
   '/mooc2/work/dowork?missing','/mooc2/work/dowork?placeholder','/mooc2/work/dowork?ignored',
   '/work/doHomeWorkNew','/mooc-ans/mooc2/work/dowork',
   '/mooc-ans/mycourse/studentstudy?mooc2=1','/mycourse/studentstudy?mooc2=1&disabled',
-  '/mooc2-ans/mycourse/studentstudy?legacy','/mooc2/work/dowork?length',
+  '/mooc2-ans/mycourse/studentstudy?legacy','/mooc2/work/dowork?length','/mooc2/work/dowork?lateLength',
   '/mycourse/studentstudy?preconfirmed','/mycourse/studentstudy?article',
   '/mycourse/studentstudy?documents','/mycourse/studentstudy?audio'];
 function nativeForm() {
@@ -35,7 +35,8 @@ function fixture() {
   const modernWork = location.pathname === '/mooc-ans/mooc2/work/dowork';
   const navigation = !!document.querySelector('#navTest');
   const extra = document.querySelector('#extra')?.dataset.kind;
-  const truncated = location.search === '?length';
+  const truncated = location.search === '?length' || location.search === '?lateLength';
+  const failedAt = location.search === '?lateLength' ? 9 : 2;
   let reports = 0;
   const visited = [];
   if (navigation) for (const el of document.querySelectorAll('#navTest > *')) el.onclick=()=>visited.push(el.id);
@@ -59,7 +60,7 @@ function fixture() {
     if (!input.question.startsWith('样例') || input.options.join('|')!=='A. 甲|B. 乙|C. 丙|D. 丁') throw Error();
     const content=messages[0].content.includes('连续')?'BD':'B';
     setTimeout(()=>req.onload({status:200,responseText:JSON.stringify({choices:[
-      {finish_reason:truncated && calls===2?'length':'stop',message:{role:'assistant',content}}
+      {finish_reason:truncated && calls===failedAt?'length':'stop',message:{role:'assistant',content}}
     ]})}),10);
   };
   if (work) {
@@ -107,8 +108,9 @@ function fixture() {
       extra==='audio' ? media.ended && media.muted && logs().includes('音频结束') &&
         (!media.dataset.rejection || (media.dataset.rejection==='NotAllowedError' && media.dataset.plays==='1' && logs().includes('浏览器未允许自动播放'))) :
       !media.currentTime && media.paused && logs().includes('本次未启动播放') && !logs().includes('页面已确认视频')) :
-      truncated ? calls===10 && clicks===12 && selected===12 && !submits && !document.querySelectorAll('.questionLi')[1].querySelector('.check_answer') &&
-        logs().includes('当前有填写 9/10') && logs().includes('响应截断') && !logs().includes('冷却') :
+      truncated ? calls===10 && clicks===(failedAt===2?12:11) && selected===clicks && !submits &&
+        !document.querySelectorAll('.questionLi')[failedAt-1].querySelector('.check_answer,.check_answer_dx') &&
+        logs().includes('当前有填写 9/10') && logs().includes('第 '+failedAt+' 题响应截断') && !logs().includes('冷却') :
       navigation ? visited.join(',')===expected && logs().includes(expected?'切换下一节':'下一节不可用') :
       work ? native || modernWork ? applied && calls===10 && clicks===n && selected===n && logs().includes('填写回读一致 10/10') && !submits :
       missing ? calls===0 && clicks===0 && submits===0 && /页面题量 10，识别到 9/.test(logs()) :
@@ -116,7 +118,18 @@ function fixture() {
       calls===10 && clicks===13 && selected===13 && logs().includes('10/10') && submits===0 :
       banner ? !video.currentTime && /今日视频/.test(logs()) :
       video.currentTime>5 && video.ended && video.playbackRate===2 && logs().includes('实际 2x') && logs().includes('页面已确认视频');
-    const result=[ok?'PASS':'FAIL',calls,clicks,selected,submits,video?.currentTime,visited.join(','),logs().slice(-260)].join(' ');
+    let resumed = true;
+    if (truncated && ok) {
+      const before = [...document.querySelectorAll('.check_answer,.check_answer_dx')];
+      const toggle = panel.getElementById('cxRunBtn');
+      toggle.click();
+      toggle.click();
+      for(let n=0;n<60 && !logs().includes('本轮填写回读一致 1/10');n++) await wait(100);
+      resumed = calls===11 && !submits && clicks===13 && before.every(el=>el.matches('.check_answer,.check_answer_dx')) &&
+        logs().includes('当前有填写 10/10 · 本轮填写回读一致 1/10') && logs().includes('含本轮未核验');
+    }
+    const result=[ok && resumed?'PASS':'FAIL',calls,clicks,document.querySelectorAll('.check_answer,.check_answer_dx,input:checked').length,
+      submits,video?.currentTime,visited.join(','),logs().slice(-260)].join(' ');
     await fetch('/result',{method:'POST',body:location.href.split(location.origin)[1]+' '+result});
     const paths=window.paths, next=paths[paths.indexOf(location.pathname+location.search)+1];
     if(next) location.replace(next);
@@ -142,7 +155,9 @@ const server=createServer((req,res)=>{
   }
   res.setHeader('Content-Type','text/html; charset=utf-8');
   if(req.url==='/finished') return res.end('<div class="ans-job-finished"><i class="ans-job-icon"></i></div>');
-  if(req.url==='/article') return res.end('<div id="cardFocus" aria-label="正文"><p>样例内容</p></div>');
+  if(req.url==='/article') return res.end(`<div id="cardFocus" aria-label="正文"></div>
+    <input type="hidden"><div class="wrap"><div class="func-pop"><p>工具</p></div>
+    <div id="pageDiv" class="ans-cc"><p>样例内容</p></div></div>`);
   if(req.url==='/preconfirmed') return res.end('<iframe src="/ananas/modules/video/old"></iframe>');
   if(req.url==='/ananas/modules/video/old') return res.end('<video id="video_html5_api" src="/clip.webm" muted></video><script>window.isUnFinishJob=()=>false</script>');
   if(req.url==='/audio') return res.end('<iframe src="/ananas/modules/audio/index.html"></iframe>');
