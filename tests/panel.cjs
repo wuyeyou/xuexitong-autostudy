@@ -75,6 +75,17 @@ async function fixture() {
     expect(submitted === 1, 'on');
     await answerGroup(box,signal);
     expect(submitted === 1,'duplicate');
+    expect(byId('cxLogs').textContent.includes('当前有填写 1/1 · 本轮填写回读一致 0/1') &&
+      byId('cxLogs').textContent.includes('含本轮未核验的填写，未提交'), 'resume-count');
+    mount(single + single.replaceAll('name="r"', 'name="r2"'));
+    box.querySelectorAll('input[type=radio]')[1].checked = true;
+    CONFIG.collect = true;
+    await answerGroup(box,signal);
+    expect(submitted === 1 && box.querySelectorAll(':checked').length === 2 &&
+      box.querySelectorAll('input[type=radio]')[1].checked &&
+      byId('cxLogs').textContent.includes('当前有填写 2/2 · 本轮填写回读一致 1/2') &&
+      GM_getValue('cxQuestions',[]).length===1, 'resume-partial');
+    CONFIG.collect = false;
     mount(single + '<div class="TiMu"></div>');
     await answerGroup(box,signal);
     expect(submitted === 1, 'T5-partial');

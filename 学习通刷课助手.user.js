@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         学习通刷课助手 · W
 // @namespace    github.com/wuyeyou/xuexitong-autostudy
-// @version      1.1.0-beta.4
+// @version      1.1.0-beta.5
 // @description  学习通媒体任务与 AI 练习助手，逐题验证填写状态，自动提交默认关闭
 // @author       cx-auto-study contributors
 // @license      MIT
@@ -315,6 +315,8 @@
       } catch (e) {
         failure = e;
         if (signal.aborted || reason(e) === '已取消') throw e;
+        // 单题生成失败不代表服务不可用。保留该题空白，不重试或切换来源。
+        if (['stop','length','content_filter'].includes(diag.end)) throw e;
         if (CONFIG === c) {
           const fatal = [400,401,402,403,404,422].includes(diag.status);
           cooldown = fatal ? Infinity : Date.now() + (diag.retry || (diag.status === 429 ? 60000 : 5000));
@@ -552,7 +554,10 @@
       try {
         refresh();
         const result = editSecret(read());
-        if (result) byId('keyState').textContent = result;
+        if (result) {
+          byId('keyState').textContent = result;
+          feedback.textContent = '';
+        }
       } catch (err) { byId('keyState').textContent = reason(err); }
     };
     fetchBtn.onclick = () => {
@@ -832,11 +837,13 @@
       log('页面题量 ' + total + '，识别到 ' + els.length + '，请等待加载后暂停再恢复，未请求答案或提交','warn');
       return false;
     }
-    if (!CONFIG.aiEnabled && !CONFIG.useTiku) {
-      const available = els.filter(el => {
-        try { return !hasInput(extract(el,popup)); } catch { return false; }
+    function inputCount(filled) {
+      return els.filter(el => {
+        try { return hasInput(extract(el,popup)) === filled; } catch { return false; }
       }).length;
-      log('只读检查 · 可解析且未填写 ' + available + '/' + els.length);
+    }
+    if (!CONFIG.aiEnabled && !CONFIG.useTiku) {
+      log('只读检查 · 可解析且未填写 ' + inputCount(false) + '/' + els.length + ' · 有填写 ' + inputCount(true));
       log('未发起请求 · AI 和题库均关闭。请点 ⚙ 勾选「启用 AI 答题」并点「保存并应用」','warn');
       return false;
     }
@@ -867,9 +874,12 @@
       try { return sameQuestion(q,extract(el,popup)) && matches(q,answer); }
       catch { return false; }
     }).length;
-    log('填写回读一致 ' + count + '/' + els.length + (changed ? ' · 页面已变化' : ''));
+    const filled = changed ? null : inputCount(true);
+    log((changed ? '页面已变化' : '当前有填写 ' + filled + '/' + els.length) +
+      ' · 本轮填写回读一致 ' + count + '/' + els.length);
     if (!canSubmit(CONFIG.autoSubmit, els.length, count, changed)) {
-      log(changed || count !== els.length ? '结果不完整，未提交，请检查上方原因' : '自动提交关闭，请手动提交', 'warn');
+      log(changed || filled !== els.length ? '结果不完整或页面已变化，未提交，请检查上方原因' :
+        count !== els.length ? '含本轮未核验的填写，未提交，请人工核对' : '自动提交关闭，请手动提交', 'warn');
       return false;
     }
     guard();
@@ -954,7 +964,7 @@
     const life = new AbortController(), token = life.signal;
     let ended = false, failed = false, failures = 0, last = 0, started = false;
     let progress = Date.now(), endedAt = 0, pending = false, currentPopup, attempts = 0;
-    let completed = false;
+    let completed = false, needsGesture = false;
     function stop() { life.abort(); currentPopup?.abort(); }
     function end() { ended = true; endedAt ||= Date.now(); currentPopup?.abort(); }
     function error() { failed = true; stop(); }
@@ -964,13 +974,20 @@
     };
     const native = audio || typeof player.on !== 'function';
     const read = name => typeof player[name] === 'function' ? player[name]() : player[name];
+    function rejected(err) {
+      if (token.aborted || signal.aborted) return;
+      if (err?.name === 'NotAllowedError') {
+        needsGesture = true;
+        log('浏览器未允许自动播放，请点击播放器的播放按钮','warn');
+      } else failures++;
+    }
     function play() {
-      if (pending || ended || token.aborted) return;
+      if (pending || ended || token.aborted || needsGesture) return;
       pending = true;
       attempts++;
       try {
-        Promise.resolve(player.play()).catch(() => { failures++; }).finally(() => { pending = false; });
-      } catch { failures++; pending = false; }
+        Promise.resolve(player.play()).catch(rejected).finally(() => { pending = false; });
+      } catch (err) { rejected(err); pending = false; }
     }
     check(signal);
     signal.addEventListener('abort',stop,{once:true});
@@ -998,6 +1015,7 @@
             onProgress?.(Math.min((Date.now()-progress)/1000, (now-last)/rate, interval/500));
             progress = Date.now();
             last = now;
+            needsGesture = false;
             failures = 0;
             attempts = 0;
             if (!started && audio) log('音频播放中','ok');
@@ -1018,7 +1036,7 @@
             requireOK(failures < 3 && attempts < 3 && valid(), '播放失败，请手动检查');
             if (!ended && read('paused')) play();
           }
-          requireOK(Date.now() - progress < 90000, '媒体播放停滞');
+          requireOK(Date.now() - progress < 90000, needsGesture ? '等待手动播放超时，请暂停再恢复' : '媒体播放停滞');
         }
         await delay(interval, token);
       }
@@ -1052,6 +1070,10 @@
     else player.muted(true);
     const confirmed = () => frame.closest('.ans-job-finished') != null ||
       typeof win.isUnFinishJob === 'function' && win.isUnFinishJob() === false;
+    if (!audio && confirmed()) {
+      log('页面未报告待办视频，本次未启动播放，保留当前页供回看');
+      return false;
+    }
     await monitor(player, signal, {
       speed: audio ? null : playbackSpeed(el,player,CONFIG.speed),
       audio, confirmed, valid:() => frame.isConnected && frame.contentDocument === doc && el.isConnected,
@@ -1064,6 +1086,7 @@
       popup:audio ? null : () => popupIn([win,frame.ownerDocument.defaultView,window])
     });
     log(audio ? '音频结束或页面已确认' : '页面已确认视频任务完成','ok');
+    return true;
   }
   async function documentTask(frame, signal, image) {
     const win = await framesReady(frame, signal);
@@ -1127,7 +1150,16 @@
         const tab = all(doc,'button,a,li,span,div').find(n => visible(n) && /^(学习检测|学习测验)$/.test(normalize(n.textContent)));
         if (tab) { tab.click(); await delay(2000,signal); active(); }
       }
-      await waitFor(() => doc.querySelector('iframe[src*="/ananas/modules/"]') || document.querySelector(questionSelector),signal,20000);
+      try {
+        await waitFor(() => doc.querySelector('iframe[src*="/ananas/modules/"]') || document.querySelector(questionSelector),signal,20000);
+      } catch (err) {
+        active();
+        if (reason(err) !== '等待页面超时' || !doc.querySelector('#cardFocus[aria-label="正文"] p') ||
+            doc.querySelector('iframe,.ans-job-icon')) throw err;
+        log('图文正文未发现可处理任务，请手动阅读，未切章');
+        return;
+      }
+      active();
       if (document.querySelector(questionSelector)) { await answerGroup(document,signal); return; }
     }
     const frames = icons.length ? icons.filter(i => !i.parentElement.classList.contains('ans-job-finished'))
@@ -1142,13 +1174,17 @@
         if (kind === 'video' && [document,doc,frame.contentDocument].some(videoLimitShown)) {
           log('平台已提示今日视频上限','warn'); complete = false; continue;
         }
-        await mediaTask(frame,signal,kind === 'audio');
+        if (!await mediaTask(frame,signal,kind === 'audio')) complete = false;
       } else if (kind === 'work') {
         if (!CONFIG.autoWork || !await workTask(frame,signal)) return;
         await delay(1500,signal);
         if (!frame.closest('.ans-job-finished') && !readyToLeave(frame.contentDocument.querySelector('iframe')?.contentDocument || frame.contentDocument)) return;
       } else if (['pdf','img','image','picture'].includes(kind)) {
         await documentTask(frame,signal,kind !== 'pdf');
+        if (!icons.length && !frame.closest('.ans-job-finished')) {
+          complete = false;
+          log('未找到文档完成标记，保留当前页');
+        }
       } else { complete = false; log('存在未知任务，保留当前页','warn'); }
     }
     active();

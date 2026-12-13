@@ -231,6 +231,28 @@ test('T9 有界拒播、错误、取消与监听清理',async()=>{
     assert.equal(events.size,0);
   }
 });
+test('浏览器拒绝自动播放时不忙重试，手动播放后能正常结束或取消',async()=>{
+  for (const cancel of [false,true]) {
+    const {ctx}=setup(), events=new Map(), controller=new AbortController();
+    let plays=0;
+    const player={ paused:true, currentTime:0, addEventListener:(k,f)=>events.set(k,f),
+      removeEventListener:k=>events.delete(k), pause(){},
+      play(){plays++;return Promise.reject(new DOMException('','NotAllowedError'));} };
+    const done=ctx.monitor(player,controller.signal,{audio:true,valid:()=>true,confirmed:()=>false,interval:2});
+    await new Promise(r=>setTimeout(r,18));
+    assert.equal(plays,1);
+    if (cancel) {
+      controller.abort();
+      await assert.rejects(done,/已取消/);
+    } else {
+      player.paused=false;
+      player.currentTime=1;
+      events.get('ended')();
+      assert.ok(await done);
+    }
+    assert.equal(events.size,0);
+  }
+});
 test('V3 日期切换不沿用前一天统计',()=>{
   const {ctx,saved}=setup();
   ctx.setConfig({...ctx.defaults,dailyLimitMinutes:1});
@@ -304,6 +326,27 @@ test('A1 被截断时不因开启题库改成成功',async()=>{
   reply(calls[0],chat('A','length'));
   await assert.rejects(task,/截断/);
   assert.equal(calls.length,1);
+});
+
+test('单题截断或格式错误不冷却后续题，限流仍阻止请求',async()=>{
+  const {ctx,saved,calls}=setup();
+  const c={...ctx.defaults,aiEnabled:true};
+  ctx.setConfig(c);
+  saved.set(ctx.identity(c),String(true));
+  for (const invalid of [chat('A','length'),chat('解释文本')]) {
+    const i=calls.length;
+    const bad=ctx.getAnswers(single,signal());
+    reply(calls[i],invalid);
+    await assert.rejects(bad);
+    const next=ctx.getAnswers(single,signal());
+    if (calls[i+1]) reply(calls[i+1],chat());
+    assert.deepEqual([...await next],['B']);
+  }
+  const limited=ctx.getAnswers(single,signal());
+  reply(calls[4],{},429);
+  await assert.rejects(limited,/限流/);
+  await assert.rejects(ctx.getAnswers(single,signal()),/冷却/);
+  assert.equal(calls.length,5);
 });
 
 test('上限须可见，脚本文本、透明提示均不能单独阻断视频',()=>{

@@ -11,7 +11,9 @@ const routes = ['/mycourse/studentstudy','/mycourse/studentstudy?banner','/mooc2
   '/mooc2/work/dowork?missing','/mooc2/work/dowork?placeholder','/mooc2/work/dowork?ignored',
   '/work/doHomeWorkNew','/mooc-ans/mooc2/work/dowork',
   '/mooc-ans/mycourse/studentstudy?mooc2=1','/mycourse/studentstudy?mooc2=1&disabled',
-  '/mooc2-ans/mycourse/studentstudy?legacy'];
+  '/mooc2-ans/mycourse/studentstudy?legacy','/mooc2/work/dowork?length',
+  '/mycourse/studentstudy?preconfirmed','/mycourse/studentstudy?article',
+  '/mycourse/studentstudy?documents','/mycourse/studentstudy?audio'];
 function nativeForm() {
   const row = i => `<div class="TiMu singleQuesId"><div class="Zy_TItle clearfix"><span class="fontLabel">样例 ${i}</span></div>
     <input type="hidden" name="answertype${i}" value="${i<7?0:1}"><ul>
@@ -32,6 +34,9 @@ function fixture() {
   const native = location.pathname === '/work/doHomeWorkNew';
   const modernWork = location.pathname === '/mooc-ans/mooc2/work/dowork';
   const navigation = !!document.querySelector('#navTest');
+  const extra = document.querySelector('#extra')?.dataset.kind;
+  const truncated = location.search === '?length';
+  let reports = 0;
   const visited = [];
   if (navigation) for (const el of document.querySelectorAll('#navTest > *')) el.onclick=()=>visited.push(el.id);
   const saved = {}, gm = {script:{version:'fixture'}};
@@ -42,12 +47,19 @@ function fixture() {
   window.GM_getValue=(k,d)=> k.startsWith('cxSecret:') ? String(true) : saved[k] ?? d;
   window.GM_setValue=(k,v)=>{saved[k]=structuredClone(v);};
   window.GM_xmlhttpRequest=req=>{
+    if (extra === 'article') {
+      const data = JSON.parse(req.data);
+      if (req.url === 'http://127.0.0.1:8790/report' && !req.headers.Authorization &&
+          Object.keys(data).sort().join() === 'status,version' && data.version === 'fixture') reports++;
+      else calls++;
+      return req.onload({status:204});
+    }
     calls++;
     const {messages}=JSON.parse(req.data), input=JSON.parse(messages[1].content);
     if (!input.question.startsWith('样例') || input.options.join('|')!=='A. 甲|B. 乙|C. 丙|D. 丁') throw Error();
     const content=messages[0].content.includes('连续')?'BD':'B';
     setTimeout(()=>req.onload({status:200,responseText:JSON.stringify({choices:[
-      {finish_reason:'stop',message:{role:'assistant',content}}
+      {finish_reason:truncated && calls===2?'length':'stop',message:{role:'assistant',content}}
     ]})}),10);
   };
   if (work) {
@@ -75,15 +87,29 @@ function fixture() {
       panel.getElementById('cfgSave').click();
       applied = disabled && saved.cxConfigV2?.aiEnabled && !saved.cxConfigV2.autoSubmit;
     }
-    for (let n=0;n<120;n++) {
-      if (navigation ? /切换下一节|下一节不可用/.test(logs()) : /填写回读一致|页面已确认视频|平台已提示|未请求答案或提交/.test(logs())) break;
+    for (let n=0;n<(extra ? 270 : 120);n++) {
+      if (navigation ? /切换下一节|下一节不可用/.test(logs()) :
+        /填写回读一致|页面已确认视频|平台已提示|未请求答案或提交|图文正文|本次未启动播放|图片浏览结束|音频结束|浏览器未允许自动播放/.test(logs())) break;
       await wait(100);
     }
-    const video=work||navigation?null:document.querySelector('iframe').contentDocument.querySelector('iframe').contentDocument.querySelector('video');
+    const media=document.querySelector('#iframe')?.contentDocument.querySelector('iframe')?.contentDocument.querySelector('video,audio');
+    const video=media;
+    if (extra==='audio' && logs().includes('浏览器未允许自动播放')) {
+      document.title='等待手动播放';
+      for (let i=0;i<850 && !logs().includes('音频结束');i++) await wait(100);
+    }
     const selected=document.querySelectorAll('.check_answer,.check_answer_dx,input:checked').length;
     const expected = location.search.includes('disabled') ? '' : location.search.includes('legacy') ? 'legacy' : 'prevNextFocusNext';
     const n = modernWork ? 12 : 13;
-    const ok=navigation ? visited.join(',')===expected && logs().includes(expected?'切换下一节':'下一节不可用') :
+    const ok=extra ? !calls && !logs().includes('切换下一节') && (
+      extra==='article' ? reports>0 && logs().includes('图文正文') && !logs().includes('超时') :
+      extra==='documents' ? logs().includes('文档浏览结束') && logs().includes('图片浏览结束') && logs().includes('未找到文档完成标记') :
+      extra==='audio' ? media.ended && media.muted && logs().includes('音频结束') &&
+        (!media.dataset.rejection || (media.dataset.rejection==='NotAllowedError' && media.dataset.plays==='1' && logs().includes('浏览器未允许自动播放'))) :
+      !media.currentTime && media.paused && logs().includes('本次未启动播放') && !logs().includes('页面已确认视频')) :
+      truncated ? calls===10 && clicks===12 && selected===12 && !submits && !document.querySelectorAll('.questionLi')[1].querySelector('.check_answer') &&
+        logs().includes('当前有填写 9/10') && logs().includes('响应截断') && !logs().includes('冷却') :
+      navigation ? visited.join(',')===expected && logs().includes(expected?'切换下一节':'下一节不可用') :
       work ? native || modernWork ? applied && calls===10 && clicks===n && selected===n && logs().includes('填写回读一致 10/10') && !submits :
       missing ? calls===0 && clicks===0 && submits===0 && /页面题量 10，识别到 9/.test(logs()) :
       ignored ? calls===10 && clicks===13 && selected===12 && logs().includes('9/10') && submits===0 :
@@ -98,7 +124,8 @@ function fixture() {
   });
   window.configure=defaults=>{
     if (native || modernWork) return;
-    saved.cxConfigV2={...defaults,aiEnabled:true,autoSubmit:missing || ignored,autoJump:navigation};
+    saved.cxConfigV2={...defaults,aiEnabled:true,autoSubmit:missing || ignored || truncated,autoJump:navigation || !!extra && extra!=='audio',
+      reportUrl:extra==='article'?'http://127.0.0.1:8790/report':''};
   };
 }
 const server=createServer((req,res)=>{
@@ -115,6 +142,20 @@ const server=createServer((req,res)=>{
   }
   res.setHeader('Content-Type','text/html; charset=utf-8');
   if(req.url==='/finished') return res.end('<div class="ans-job-finished"><i class="ans-job-icon"></i></div>');
+  if(req.url==='/article') return res.end('<div id="cardFocus" aria-label="正文"><p>样例内容</p></div>');
+  if(req.url==='/preconfirmed') return res.end('<iframe src="/ananas/modules/video/old"></iframe>');
+  if(req.url==='/ananas/modules/video/old') return res.end('<video id="video_html5_api" src="/clip.webm" muted></video><script>window.isUnFinishJob=()=>false</script>');
+  if(req.url==='/audio') return res.end('<iframe src="/ananas/modules/audio/index.html"></iframe>');
+  if(req.url==='/ananas/modules/audio/index.html') return res.end(`<audio id="audio_html5_api" controls src="/sample.wav" muted></audio>
+    <script>const a=document.querySelector('audio');
+      const play=a.play.bind(a); a.play=()=>{a.dataset.plays=String(Number(a.dataset.plays||0)+1);
+        return play().catch(e=>{a.dataset.rejection=e.name;throw e;});};</script>`);
+  if(req.url==='/sample.wav') {
+    res.setHeader('Content-Type','audio/wav');
+    return res.end(execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','anullsrc','-t','1','-f','wav','pipe:1']));
+  }
+  if(req.url==='/documents') return res.end('<iframe src="/ananas/modules/pdf/test"></iframe><iframe src="/ananas/modules/img/test"></iframe>');
+  if(['/ananas/modules/pdf/test','/ananas/modules/img/test'].includes(req.url)) return res.end('<div style="height:1800px">sample</div>');
   if(req.url==='/cards') return res.end(`<div><i class="ans-job-icon"></i><iframe src="/ananas/modules/video/index.html"></iframe></div>`);
   if(req.url==='/ananas/modules/video/index.html') return res.end(`<div class="video-js">
     <video muted id="video_html5_api" src="/clip.webm"></video>
@@ -130,7 +171,9 @@ const server=createServer((req,res)=>{
     </script>`);
   if(!routes.includes(req.url)) {res.writeHead(404);return res.end();}
   const nav = req.url.includes('mooc2=1') || req.url.includes('?legacy');
-  const body=nav ? `<section id="navTest"><a class="nextChapter" id="hidden1" hidden>下一节</a>
+  const extra=/\?(article|preconfirmed|documents|audio)$/.exec(req.url)?.[1];
+  const body=extra ? `<button id="prevNextFocusNext">下一节</button><div id="extra" data-kind="${extra}"></div><iframe id="iframe" src="/${extra}"></iframe>` :
+    nav ? `<section id="navTest"><a class="nextChapter" id="hidden1" hidden>下一节</a>
     <a class="nextChapter" id="hidden2" style="display:none">下一节</a>
     ${req.url.includes('legacy')?'<a class="nextChapter" id="legacy">下一节</a>':
       '<div role="button" id="prevNextFocusNext" aria-disabled="'+req.url.includes('disabled')+'">下一节</div>'}
